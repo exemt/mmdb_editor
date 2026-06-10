@@ -5,7 +5,7 @@ Go-пакет для создания и записи файлов в форма
 ## Установка
 
 ```bash
-go get github.com/gerden/mmdbwriter
+go get github.com/exemt/mmdb_editor/mmdbwriter
 ```
 
 ## Использование
@@ -15,7 +15,7 @@ package main
 
 import (
     "os"
-    "github.com/gerden/mmdbwriter"
+    "github.com/exemt/mmdb_editor/mmdbwriter"
 )
 
 func main() {

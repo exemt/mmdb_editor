@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	mw "github.com/gerden/mmdbwriter"
+	mw "github.com/exemt/mmdb_editor/mmdbwriter"
 )
 
 // freshDBCopy copies a fixture from tests/testdata into the test's own

@@ -3,7 +3,7 @@ package mmdbwriter_test
 import (
 	"testing"
 
-	mw "github.com/gerden/mmdbwriter"
+	mw "github.com/exemt/mmdb_editor/mmdbwriter"
 )
 
 // TestReadMaxMindTestFile opens a real MaxMind IPv4 fixture (24-bit records) and

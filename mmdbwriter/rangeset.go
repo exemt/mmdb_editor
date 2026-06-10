@@ -228,6 +228,15 @@ func (rs *RangeSet) Subtract(outer, inner Range) ([]Range, error) {
 // Merge combines ranges that have equal data and overlap or are directly
 // adjacent (touching) into single ranges. Insert already keeps the set merged,
 // but Merge is useful after manual edits.
+//
+//	a:      [=======A=======]
+//	b:              [=======A=======]                    overlaps a, same data
+//	c:                               [===A===]           touches b, same data
+//	d:                                        [===B===]  touches c, other data
+//	result: [===============A===============][===B===]
+//
+// a, b and c collapse into one range — overlapping and touching are treated
+// the same. d touches c but carries different data, so it stays separate.
 func (rs *RangeSet) Merge() {
 	rs.ranges = mergeAdjacent(rs.ranges)
 }
