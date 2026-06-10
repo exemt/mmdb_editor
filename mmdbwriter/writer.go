@@ -58,7 +58,10 @@ func New(opts Options) *Writer {
 	}
 }
 
-// Insert adds a CIDR network with associated data.
+// Insert adds a CIDR network with associated data. Overlapping or nested
+// networks follow last-insert-wins: inserting a network replaces everything
+// previously stored inside it, and inserting inside a larger network splits
+// it — the rest of the larger network keeps its original data.
 func (w *Writer) Insert(cidr string, data DataType) error {
 	return w.tree.InsertCIDR(cidr, data)
 }

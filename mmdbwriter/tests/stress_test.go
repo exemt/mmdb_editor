@@ -42,7 +42,7 @@ func TestStressRangeSetInsert1M(t *testing.T) {
 
 	rs := mw.NewRangeSet(4)
 	t0 := time.Now()
-	if err := rs.Insert(ranges); err != nil {
+	if _, err := rs.Insert(ranges); err != nil {
 		t.Fatalf("bulk insert: %v", err)
 	}
 	t.Logf("inserted %d ranges in %s", n, time.Since(t0))
@@ -83,7 +83,7 @@ func TestStressRangeSetInsertCoalesces(t *testing.T) {
 
 	rs := mw.NewRangeSet(4)
 	t0 := time.Now()
-	if err := rs.Insert(ranges); err != nil {
+	if _, err := rs.Insert(ranges); err != nil {
 		t.Fatalf("bulk insert: %v", err)
 	}
 	t.Logf("inserted+coalesced %d adjacent ranges in %s", n, time.Since(t0))
@@ -114,7 +114,7 @@ func TestStressRangeSetDelete(t *testing.T) {
 		all = append(all, mw.Range{Start: ip, End: ip, Data: mw.NewMap().Set("idx", mw.Uint32(i))})
 	}
 	rs := mw.NewRangeSet(4)
-	if err := rs.Insert(all); err != nil {
+	if _, err := rs.Insert(all); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	if rs.Len() != n {

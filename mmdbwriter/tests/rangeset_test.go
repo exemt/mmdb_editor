@@ -19,11 +19,15 @@ func span(start, end string) mw.Range {
 // coalesce into one range (end+1 of the first equals the start of the second).
 func TestInsertMergeAdjacent(t *testing.T) {
 	rs := mw.NewRangeSet(4)
-	if err := rs.Insert([]mw.Range{
+	conflicts, err := rs.Insert([]mw.Range{
 		rng("1.0.0.0", "1.0.0.255", "US"),
 		rng("1.0.1.0", "1.0.1.255", "US"),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(conflicts) != 0 {
+		t.Errorf("insert into empty set reported %d conflicts, want 0", len(conflicts))
 	}
 	assertRanges(t, rs, [][3]string{{"1.0.0.0", "1.0.1.255", "US"}})
 }
@@ -63,15 +67,22 @@ func TestInsertExtends(t *testing.T) {
 }
 
 // TestInsertConflictOverwrites: inserting a different country in the middle of
-// an existing range carves the old one around the newcomer (overwrite).
+// an existing range carves the old one around the newcomer (overwrite), and
+// the overwritten span is reported as a conflict.
 func TestInsertConflictOverwrites(t *testing.T) {
 	rs := mw.NewRangeSet(4)
 	rs.Insert([]mw.Range{rng("1.0.0.0", "1.0.0.255", "US")})
-	rs.Insert([]mw.Range{rng("1.0.0.100", "1.0.0.150", "FR")})
+	conflicts, err := rs.Insert([]mw.Range{rng("1.0.0.100", "1.0.0.150", "FR")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertRanges(t, rs, [][3]string{
 		{"1.0.0.0", "1.0.0.99", "US"},
 		{"1.0.0.100", "1.0.0.150", "FR"},
 		{"1.0.0.151", "1.0.0.255", "US"},
+	})
+	assertConflicts(t, conflicts, [][4]string{
+		{"1.0.0.100", "1.0.0.150", "FR", "US"},
 	})
 }
 
@@ -93,10 +104,10 @@ func TestInsertBatchLastWins(t *testing.T) {
 // TestInsertEmptyBatch: inserting an empty (or nil) slice is a harmless no-op.
 func TestInsertEmptyBatch(t *testing.T) {
 	rs := mw.NewRangeSet(4)
-	if err := rs.Insert(nil); err != nil {
+	if _, err := rs.Insert(nil); err != nil {
 		t.Fatalf("insert nil: %v", err)
 	}
-	if err := rs.Insert([]mw.Range{}); err != nil {
+	if _, err := rs.Insert([]mw.Range{}); err != nil {
 		t.Fatalf("insert empty: %v", err)
 	}
 	if rs.Len() != 0 {
@@ -110,13 +121,13 @@ func TestInsertEmptyBatch(t *testing.T) {
 func TestInsertValidationErrors(t *testing.T) {
 	rs := mw.NewRangeSet(4)
 
-	if err := rs.Insert([]mw.Range{{Start: net.ParseIP("1.0.0.10"), End: net.ParseIP("1.0.0.1"), Data: country("X")}}); err == nil {
+	if _, err := rs.Insert([]mw.Range{{Start: net.ParseIP("1.0.0.10"), End: net.ParseIP("1.0.0.1"), Data: country("X")}}); err == nil {
 		t.Error("expected error for start > end")
 	}
-	if err := rs.Insert([]mw.Range{{Start: net.ParseIP("1.0.0.0"), End: net.ParseIP("1.0.0.1"), Data: nil}}); err == nil {
+	if _, err := rs.Insert([]mw.Range{{Start: net.ParseIP("1.0.0.0"), End: net.ParseIP("1.0.0.1"), Data: nil}}); err == nil {
 		t.Error("expected error for nil data")
 	}
-	if err := rs.Insert([]mw.Range{{Start: net.ParseIP("2001:db8::1"), End: net.ParseIP("2001:db8::2"), Data: country("X")}}); err == nil {
+	if _, err := rs.Insert([]mw.Range{{Start: net.ParseIP("2001:db8::1"), End: net.ParseIP("2001:db8::2"), Data: country("X")}}); err == nil {
 		t.Error("expected error inserting an IPv6 range into an IPv4 set")
 	}
 	if rs.Len() != 0 {
@@ -194,7 +205,7 @@ func TestInsertSingleOwnerProperty(t *testing.T) {
 	}
 
 	rs := mw.NewRangeSet(4)
-	if err := rs.Insert(batch); err != nil {
+	if _, err := rs.Insert(batch); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	if err := rs.Validate(); err != nil {
@@ -432,7 +443,7 @@ func TestRangeFromCIDR(t *testing.T) {
 	}
 
 	rs := mw.NewRangeSet(4)
-	if err := rs.Insert([]mw.Range{r}); err != nil {
+	if _, err := rs.Insert([]mw.Range{r}); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -464,7 +475,7 @@ func TestValidateOnCleanSet(t *testing.T) {
 // works on a 128-bit IPv6 set, not just IPv4.
 func TestRangeSetIPv6(t *testing.T) {
 	rs := mw.NewRangeSet(6)
-	if err := rs.Insert([]mw.Range{
+	if _, err := rs.Insert([]mw.Range{
 		{Start: net.ParseIP("2001:db8::"), End: net.ParseIP("2001:db8::ffff"), Data: country("DOC")},
 	}); err != nil {
 		t.Fatal(err)
@@ -495,7 +506,7 @@ func TestRangeSetIPv6(t *testing.T) {
 // carved hole) and verifies the serialized database reflects all of them.
 func TestRangeSetRoundTripToMMDB(t *testing.T) {
 	rs := mw.NewRangeSet(4)
-	if err := rs.Insert([]mw.Range{
+	if _, err := rs.Insert([]mw.Range{
 		rng("1.0.0.0", "1.0.0.255", "US"),
 		rng("1.0.1.0", "1.0.1.255", "US"), // merges with the previous block
 		rng("2.0.0.0", "2.0.0.255", "FR"),

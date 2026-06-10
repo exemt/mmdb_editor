@@ -6,6 +6,11 @@ import (
 )
 
 // node represents a single node in the MMDB binary trie.
+//
+// Invariant: data lives only on leaf nodes (no children). Insert maintains
+// this by pushing data down when descending through a data-bearing node and
+// by pruning the subtree when claiming a node. The serializer relies on it:
+// it reads data exclusively from leaves.
 type node struct {
 	left  *node
 	right *node
@@ -30,8 +35,14 @@ func NewTree(ipVersion int) *Tree {
 	}
 }
 
-// Insert adds a network (CIDR) to the tree with associated data.
-// If the network already has data, it will be overwritten.
+// Insert adds a network (CIDR) to the tree with associated data, with
+// last-insert-wins semantics that are correct for nested networks too:
+//
+//   - inserting a network erases everything previously stored inside it
+//     (the whole subtree is replaced by the new data);
+//   - inserting a network inside a larger one that already has data splits
+//     the larger network: the new data owns the inserted subnet, while the
+//     rest of the original network keeps its old data (push-down).
 func (t *Tree) Insert(network *net.IPNet, data DataType) error {
 	ip := network.IP
 	ones, bits := network.Mask.Size()
@@ -56,6 +67,15 @@ func (t *Tree) Insert(network *net.IPNet, data DataType) error {
 
 	current := t.root
 	for i := 0; i < ones; i++ {
+		// Descending through a node that already holds data: push the data
+		// down to both children so the half we are not entering keeps it.
+		if current.data != nil {
+			current.left = &node{data: current.data}
+			current.right = &node{data: current.data}
+			current.data = nil
+			t.numNodes += 2
+		}
+
 		byteIdx := i / 8
 		bitIdx := 7 - (i % 8)
 		bit := (ip[byteIdx] >> bitIdx) & 1
@@ -75,6 +95,10 @@ func (t *Tree) Insert(network *net.IPNet, data DataType) error {
 		}
 	}
 
+	// Claim the whole network: drop any more-specific entries beneath it so
+	// the new data owns the entire subtree (last insert wins).
+	current.left = nil
+	current.right = nil
 	current.data = data
 	return nil
 }

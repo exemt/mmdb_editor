@@ -84,6 +84,18 @@ func (rs *RangeSet) Validate() error {
 	return nil
 }
 
+// Conflict describes one contested span discovered during an insert: a piece
+// of address space that two different data payloads claimed. Kept is the data
+// that owns the span in the resulting set; Lost is the data that was displaced
+// (Insert) or rejected (InsertFillGaps). The pieces let callers audit exactly
+// what an import changed — or build an undo log.
+type Conflict struct {
+	Start net.IP
+	End   net.IP
+	Kept  DataType
+	Lost  DataType
+}
+
 // Insert adds a batch of ranges to the set in one shot. Always pass a slice,
 // even for a single range — that keeps the call site uniform whether you are
 // importing one row or a whole country feed.
@@ -102,44 +114,148 @@ func (rs *RangeSet) Validate() error {
 //   - a range overlapping one with different data                -> the newer
 //     range wins on the overlap and the old one is carved around it (overwrite).
 //
+// Overwrites are not silent: Insert returns the list of spans where previously
+// stored data was replaced by different incoming data (Kept = new, Lost = old).
+// An empty list means the batch did not destroy anything.
+//
 // The set is always left sorted and non-overlapping, which is what guarantees
 // exclusive ownership: assigning an address range to one country removes that
 // same space from every other country, so each address belongs to exactly one
 // object. The operation runs in O(n log n) over (existing + batch) ranges, so
 // it scales to millions of rows.
-func (rs *RangeSet) Insert(ranges []Range) error {
+func (rs *RangeSet) Insert(ranges []Range) ([]Conflict, error) {
 	if len(ranges) == 0 {
-		return nil
+		return nil, nil
+	}
+	batch, err := rs.normalizeBatch(ranges)
+	if err != nil {
+		return nil, err
 	}
 
 	// Existing ranges keep the lowest priorities (they were here first), then
 	// the batch is layered on top in call order so later entries win.
-	items := make([]painted, 0, len(rs.ranges)+len(ranges))
+	items := make([]painted, 0, len(rs.ranges)+len(batch))
 	prio := 0
 	for _, ex := range rs.ranges {
 		items = append(items, painted{start: ex.start, end: ex.end, data: ex.data, prio: prio})
 		prio++
 	}
-	for _, r := range ranges {
-		s, e, err := rs.normalizePair(r.Start, r.End)
-		if err != nil {
-			return err
-		}
-		if r.Data == nil {
-			return fmt.Errorf("range %v-%v has nil data", r.Start, r.End)
-		}
-		items = append(items, painted{start: s, end: e, data: r.Data, prio: prio})
+	for _, r := range batch {
+		items = append(items, painted{start: r.start, end: r.end, data: r.data, prio: prio})
 		prio++
 	}
 
+	before := rs.ranges
 	rs.ranges = paintAndMerge(items)
-	return nil
+	return ownershipDiff(before, rs.ranges), nil
+}
+
+// InsertFillGaps adds a batch of ranges but only paints address space that is
+// not yet covered: existing data always wins, the batch fills the holes. Within
+// the batch itself, later entries still override earlier ones (same rule as
+// Insert), but the whole batch sits below everything already in the set.
+//
+// This is the safe way to layer a less-trusted feed under existing data — e.g.
+// merging a public dataset into a set that contains manual corrections.
+//
+// The returned conflicts list the spans where the batch was rejected because
+// the space was already taken (Kept = existing data that stayed, Lost = the
+// requested data that was not applied). An empty list means the whole batch
+// landed in gaps.
+func (rs *RangeSet) InsertFillGaps(ranges []Range) ([]Conflict, error) {
+	if len(ranges) == 0 {
+		return nil, nil
+	}
+	batch, err := rs.normalizeBatch(ranges)
+	if err != nil {
+		return nil, err
+	}
+
+	// The batch takes the lowest priorities, existing ranges sit on top.
+	items := make([]painted, 0, len(rs.ranges)+len(batch))
+	batchOnly := make([]painted, 0, len(batch))
+	prio := 0
+	for _, r := range batch {
+		p := painted{start: r.start, end: r.end, data: r.data, prio: prio}
+		items = append(items, p)
+		batchOnly = append(batchOnly, p)
+		prio++
+	}
+	for _, ex := range rs.ranges {
+		items = append(items, painted{start: ex.start, end: ex.end, data: ex.data, prio: prio})
+		prio++
+	}
+
+	// The net effect the batch alone would have had (later entries win), used
+	// as the baseline to report which requested pieces did not make it.
+	requested := paintAndMerge(batchOnly)
+	rs.ranges = paintAndMerge(items)
+	return ownershipDiff(requested, rs.ranges), nil
+}
+
+// normalizeBatch validates a batch and converts it to the internal fixed-width
+// representation. The set is untouched if any entry is invalid.
+func (rs *RangeSet) normalizeBatch(ranges []Range) ([]ipRange, error) {
+	out := make([]ipRange, 0, len(ranges))
+	for _, r := range ranges {
+		s, e, err := rs.normalizePair(r.Start, r.End)
+		if err != nil {
+			return nil, err
+		}
+		if r.Data == nil {
+			return nil, fmt.Errorf("range %v-%v has nil data", r.Start, r.End)
+		}
+		out = append(out, ipRange{start: s, end: e, data: r.Data})
+	}
+	return out, nil
+}
+
+// ownershipDiff compares two sorted, non-overlapping sets and returns the
+// spans where space owned by `a` carries different data in `b`. Kept is taken
+// from b (the surviving set), Lost from a (the displaced/rejected claim).
+func ownershipDiff(a, b []ipRange) []Conflict {
+	var out []Conflict
+	j := 0
+	for _, ar := range a {
+		aEnc := encodeData(ar.data)
+		for j < len(b) && bytes.Compare(b[j].end, ar.start) < 0 {
+			j++
+		}
+		for k := j; k < len(b) && bytes.Compare(b[k].start, ar.end) <= 0; k++ {
+			br := b[k]
+			if bytes.Equal(encodeData(br.data), aEnc) {
+				continue
+			}
+			s, e := ar.start, ar.end
+			if bytes.Compare(br.start, s) > 0 {
+				s = br.start
+			}
+			if bytes.Compare(br.end, e) < 0 {
+				e = br.end
+			}
+			out = append(out, Conflict{
+				Start: append(net.IP(nil), s...),
+				End:   append(net.IP(nil), e...),
+				Kept:  br.data,
+				Lost:  ar.data,
+			})
+		}
+	}
+	return out
 }
 
 // Delete removes a batch of ranges by STRICT exact match: a stored range is
 // removed only if both its start and end equal the ones requested. A partial or
 // overlapping range is never touched — use Carve for that. Ranges that are not
 // found are silently ignored. Returns how many ranges were actually removed.
+//
+// IMPORTANT: ranges have no stable identity in the set. Insert merges adjacent
+// ranges with equal data, and merging destroys the original boundaries: after
+// inserting [10-20] and [21-30] with the same data the set holds a single
+// [10-30], so Delete([10-20]) matches nothing and removes nothing (it returns
+// 0). Delete is only reliable for boundaries you have just observed via
+// Ranges(). To remove address space regardless of how it is currently split
+// into ranges, use Carve.
 //
 // Always pass a slice, even to delete a single range. The whole batch is
 // resolved in one linear pass over the set (O(set + batch)) rather than a scan

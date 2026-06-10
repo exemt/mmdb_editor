@@ -3,6 +3,7 @@ package mmdbwriter
 import (
 	"fmt"
 	"math"
+	"sort"
 )
 
 // MMDB data types as defined in the spec.
@@ -48,9 +49,10 @@ func NewMap() *Map {
 //
 //	NewMap().Set("country", String("US")).Set("city", String("NYC"))
 //
-// Insertion order is preserved, which matters because two maps are only
-// considered equal (for range merging and data deduplication) if they encode
-// to the same bytes — i.e. same keys, same values, in the same order.
+// Insertion order does not affect equality: maps are encoded with keys in
+// sorted order (canonical form), so two maps with the same key/value pairs
+// are equal for range merging and data deduplication no matter in which
+// order Set was called.
 func (m *Map) Set(key string, value DataType) *Map {
 	for i, e := range m.entries {
 		if e.key == key {
@@ -78,9 +80,16 @@ func (m *Map) Len() int { return len(m.entries) }
 
 func (m *Map) mmdbType() uint { return typeMap }
 
+// encode writes the map in canonical form: keys sorted lexicographically.
+// Canonical encoding makes byte-level equality match semantic equality, which
+// range merging and data deduplication rely on.
 func (m *Map) encode(buf *encodeBuffer) error {
-	buf.writeTypeHeader(typeMap, uint(len(m.entries)))
-	for _, e := range m.entries {
+	entries := make([]mapEntry, len(m.entries))
+	copy(entries, m.entries)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].key < entries[j].key })
+
+	buf.writeTypeHeader(typeMap, uint(len(entries)))
+	for _, e := range entries {
 		String(e.key).encode(buf)
 		if err := e.value.encode(buf); err != nil {
 			return fmt.Errorf("encoding key %q: %w", e.key, err)

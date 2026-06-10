@@ -90,6 +90,40 @@ func assertRanges(t *testing.T, rs *mw.RangeSet, want [][3]string) {
 	}
 }
 
+// assertConflicts checks that an insert reported exactly the expected conflict
+// pieces, in order. Each entry is (start, end, kept country, lost country).
+func assertConflicts(t *testing.T, got []mw.Conflict, want [][4]string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("conflict count = %d, want %d\n got = %s", len(got), len(want), dumpConflicts(got))
+	}
+	for i, w := range want {
+		gs, ge := got[i].Start.String(), got[i].End.String()
+		gk, gl := countryOf(got[i].Kept), countryOf(got[i].Lost)
+		if gs != w[0] || ge != w[1] || gk != w[2] || gl != w[3] {
+			t.Errorf("conflict[%d] = (%s, %s, kept=%s, lost=%s), want (%s, %s, kept=%s, lost=%s)",
+				i, gs, ge, gk, gl, w[0], w[1], w[2], w[3])
+		}
+	}
+}
+
+// dumpConflicts renders a conflict list as a readable one-liner.
+func dumpConflicts(conflicts []mw.Conflict) string {
+	var b bytes.Buffer
+	for _, c := range conflicts {
+		b.WriteString("[")
+		b.WriteString(c.Start.String())
+		b.WriteString(" - ")
+		b.WriteString(c.End.String())
+		b.WriteString(" : kept=")
+		b.WriteString(countryOf(c.Kept))
+		b.WriteString(" lost=")
+		b.WriteString(countryOf(c.Lost))
+		b.WriteString("] ")
+	}
+	return b.String()
+}
+
 // dumpRanges renders a set as a readable one-liner for failure messages.
 func dumpRanges(rs *mw.RangeSet) string {
 	var b bytes.Buffer
